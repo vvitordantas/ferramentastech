@@ -1,0 +1,383 @@
+/* ==========================================================================
+   Ferramentas Tech - folha de estilo compartilhada
+   Paleta unica em azul; usada por todas as paginas do site.
+   ========================================================================== */
+
+:root {
+    --bg-color: #1e3a8a;        /* Fundo azul escuro */
+    --container-bg: #2e4b9a;    /* Container azul mais claro */
+    --surface-bg: #1c3172;      /* Campos, resultados e caixas internas */
+    --primary-color: #5591f2;   /* Azul de destaque (botoes) */
+    --primary-hover: #4b7bcf;   /* Azul de destaque no hover */
+    --border-color: #4b6cb7;    /* Borda em tom azulado */
+    --text-color: #f0f0f0;      /* Texto padrao */
+    --text-muted: #cbd5e8;      /* Texto secundario / instrucoes */
+    --text-white: #ffffff;      /* Titulos e links */
+    --accent-color: #67e8f9;    /* Ciano para valores e links em hover */
+    --danger-color: #fca5a5;    /* Mensagens de erro */
+    --focus-ring: #93c5fd;      /* Contorno de foco visivel */
+    --mono-font: 'Courier New', Courier, monospace;
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    font-family: 'Lato', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    background-color: var(--bg-color);
+    color: var(--text-color);
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    padding: 20px;
+    line-height: 1.5;
+}
+
+/* ----- Container principal ----- */
+.container {
+    background-color: var(--container-bg);
+    padding: 30px;
+    border-radius: 10px;
+    box-shadow: 0 0 15px rgba(0, 0, 0, 0.3);
+    width: 100%;
+    max-width: 600px;
+    margin: 10px auto 20px;
+}
+
+/* ----- Tipografia ----- */
+h1 {
+    text-align: center;
+    color: var(--text-white);
+    font-weight: 700;
+    font-size: 1.75rem;
+    margin-bottom: 10px;
+}
+
+h2 {
+    color: var(--text-white);
+    font-weight: 700;
+    font-size: 1.15rem;
+    margin: 24px 0 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border-color);
+    letter-spacing: 0.02em;
+}
+
+.instructions {
+    text-align: center;
+    color: var(--text-muted);
+    margin-bottom: 30px;
+    font-size: 0.875rem;
+}
+
+/* ----- Navegacao ----- */
+.back-link {
+    margin-bottom: 16px;
+    font-size: 0.875rem;
+}
+
+.back-link a {
+    color: var(--text-muted);
+    text-decoration: none;
+    transition: color 0.3s ease;
+}
+
+.back-link a:hover,
+.back-link a:focus-visible {
+    color: var(--accent-color);
+}
+
+.tool-list {
+    list-style: none;
+}
+
+.tool-list li {
+    margin: 10px 0;
+}
+
+.tool-list a {
+    display: inline-block;
+    color: var(--text-white);
+    text-decoration: none;
+    font-size: 1.125rem;
+    padding: 4px 0;
+    transition: color 0.3s ease;
+}
+
+.tool-list a:hover,
+.tool-list a:focus-visible {
+    color: var(--accent-color);
+}
+
+/* ----- Formularios ----- */
+.form-group {
+    margin-bottom: 20px;
+}
+
+label {
+    display: block;
+    margin-bottom: 8px;
+    font-weight: 700;
+    color: var(--text-white);
+}
+
+/* Linha com rotulo + icone de ajuda */
+.label-row {
+    position: relative;
+    padding-right: 30px;
+    margin-bottom: 8px;
+}
+
+.label-row label {
+    margin-bottom: 0;
+}
+
+input[type="text"],
+textarea,
+select {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: var(--surface-bg);
+    color: var(--text-color);
+    font-family: inherit;
+    font-size: 1rem;
+    transition: border-color 0.3s, box-shadow 0.3s;
+}
+
+textarea {
+    font-family: var(--mono-font);
+    white-space: pre-wrap;
+    resize: vertical;
+}
+
+select {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    background-image: url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%23f0f0f0%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E');
+    background-repeat: no-repeat;
+    background-position: right 15px top 50%;
+    background-size: 10px auto;
+    padding-right: 40px;
+}
+
+input[type="text"]:focus,
+textarea:focus,
+select:focus {
+    outline: none;
+    border-color: var(--primary-color);
+    box-shadow: 0 0 5px rgba(85, 145, 242, 0.5);
+}
+
+/* Foco visivel por teclado em qualquer elemento interativo */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+
+button {
+    width: 100%;
+    padding: 15px;
+    background-color: var(--primary-color);
+    color: var(--text-white);
+    border: none;
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 1.125rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.3s ease;
+}
+
+button:hover {
+    background-color: var(--primary-hover);
+}
+
+/* ----- Mensagens de erro ----- */
+.error,
+#error-message {
+    color: var(--danger-color);
+    font-size: 0.875rem;
+    font-weight: 700;
+    margin-top: 6px;
+    min-height: 1em;
+}
+
+#error-message {
+    text-align: center;
+    margin-top: 15px;
+    display: none;
+}
+
+/* ----- Saida / resultados ----- */
+.output {
+    margin-top: 30px;
+    padding: 20px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background-color: var(--surface-bg);
+}
+
+.output h2 {
+    font-size: 1.1rem;
+    margin-top: 0;
+    color: var(--text-white);
+}
+
+.output pre {
+    margin: 0;
+    font-family: var(--mono-font);
+    font-size: 0.875rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow-x: auto;
+}
+
+.result-item {
+    display: flex;
+    justify-content: space-between;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border-color);
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.result-item:last-child {
+    border-bottom: none;
+}
+
+.result-item span:first-child {
+    font-weight: 700;
+    color: var(--text-white);
+}
+
+.result-item span:last-child {
+    font-family: var(--mono-font);
+    color: var(--accent-color);
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+/* ----- Dica contextual (tooltip) ----- */
+.info-icon {
+    position: absolute;
+    top: 0;
+    right: 0;
+    cursor: pointer;
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--text-white);
+    background-color: var(--surface-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 50%;
+    width: 22px;
+    height: 22px;
+    text-align: center;
+    line-height: 20px;
+}
+
+.tooltip {
+    visibility: hidden;
+    opacity: 0;
+    width: min(350px, calc(100vw - 40px));
+    background-color: var(--surface-bg);
+    color: var(--text-color);
+    font-weight: 400;
+    text-align: left;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 12px;
+    position: absolute;
+    z-index: 10;
+    bottom: 125%;
+    left: 50%;
+    transform: translateX(-50%);
+    transition: opacity 0.3s;
+    font-size: 0.875rem;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.tooltip::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    margin-left: -6px;
+    border-width: 6px;
+    border-style: solid;
+    border-color: var(--surface-bg) transparent transparent transparent;
+}
+
+.info-icon:hover + .tooltip,
+.info-icon:focus + .tooltip,
+.info-icon:focus-visible + .tooltip {
+    visibility: visible;
+    opacity: 1;
+}
+
+/* ----- Rodape ----- */
+footer {
+    margin-top: auto;
+    padding: 20px 0;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.9em;
+}
+
+footer a {
+    color: var(--text-white);
+    text-decoration: none;
+    transition: color 0.3s ease;
+}
+
+footer a:hover,
+footer a:focus-visible {
+    color: var(--accent-color);
+}
+
+/* ----- Responsivo ----- */
+@media (max-width: 640px) {
+    body {
+        padding: 12px;
+    }
+
+    .container {
+        padding: 20px;
+        border-radius: 8px;
+    }
+
+    h1 {
+        font-size: 1.4rem;
+    }
+
+    .result-item {
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .result-item span:last-child {
+        text-align: left;
+    }
+}
+
+/* ----- Preferencia por menos animacao ----- */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+    }
+}
