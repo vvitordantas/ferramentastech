@@ -1,0 +1,1377 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Decodificador de CSR</title>
+    <meta name="description" content="Decodifique uma CSR (PKCS#10) no navegador: subject, SANs, tipo e tamanho da chave, algoritmo de assinatura e extensões solicitadas.">
+    <meta name="theme-color" content="#1e3a8a">
+    <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&display=swap">
+    <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+    <main class="container">
+        <p class="back-link"><a href="index.html">&larr; Voltar para Ferramentas Tech</a></p>
+        <h1>Decodificador de CSR</h1>
+        <p class="instructions">Cole uma requisição de certificado (PKCS#10) para ver o conteúdo decodificado.</p>
+
+        <p class="notice">
+            <strong>A decodificação acontece inteiramente no seu navegador.</strong>
+            Nada é enviado para servidor algum &mdash; nem a CSR, nem a chave pública.
+            Ainda assim, nunca cole aqui a sua <em>chave privada</em>: ela não é necessária e não é lida por esta página.
+        </p>
+
+        <form id="formDecoder">
+            <div class="form-group">
+                <label for="csrInput">CSR em PEM ou Base64</label>
+                <p class="field-hint">Com ou sem as linhas <code>-----BEGIN CERTIFICATE REQUEST-----</code>.</p>
+                <textarea id="csrInput" name="csrInput" rows="10" spellcheck="false" autocomplete="off" placeholder="-----BEGIN CERTIFICATE REQUEST-----&#10;MIIDfzCCAmcCAQAwdTEbMBkGA1UEAwwSd3d3LmV4ZW1wbG8uY29tLmJyMR0wGwYD&#10;...&#10;-----END CERTIFICATE REQUEST-----"></textarea>
+                <div id="csrError" class="error" role="alert"></div>
+            </div>
+
+            <div class="form-group">
+                <label for="csrFile">Ou carregue um arquivo (.csr, .pem, .txt, .der)</label>
+                <input type="file" id="csrFile" accept=".csr,.pem,.req,.txt,.der,application/pkcs10,text/plain">
+            </div>
+
+            <div class="button-row">
+                <button type="button" id="decodeBtn">Decodificar</button>
+                <button type="button" id="clearBtn" class="btn-secondary">Limpar</button>
+            </div>
+        </form>
+
+        <div id="resultado" class="output" style="display: none;">
+            <h2>Conteúdo da CSR</h2>
+            <div id="saida"></div>
+        </div>
+    </main>
+
+    <footer>
+        Produzido por <a href="https://www.linkedin.com/in/vitordantas/" target="_blank" rel="noopener noreferrer">Vitor Dantas</a>
+    </footer>
+
+    <script>
+    (function () {
+        'use strict';
+
+        /* ==================================================================
+           Tabelas de OIDs
+           ================================================================== */
+
+        // Componentes do Distinguished Name: OID -> [sigla, nome em português]
+        var DN_OIDS = {
+            '2.5.4.3':  ['CN', 'Common Name'],
+            '2.5.4.4':  ['SN', 'Sobrenome'],
+            '2.5.4.5':  ['serialNumber', 'Número de série'],
+            '2.5.4.6':  ['C', 'País'],
+            '2.5.4.7':  ['L', 'Localidade'],
+            '2.5.4.8':  ['ST', 'Estado / Província'],
+            '2.5.4.9':  ['street', 'Logradouro'],
+            '2.5.4.10': ['O', 'Organização'],
+            '2.5.4.11': ['OU', 'Unidade organizacional'],
+            '2.5.4.12': ['title', 'Cargo'],
+            '2.5.4.13': ['description', 'Descrição'],
+            '2.5.4.15': ['businessCategory', 'Categoria de negócio'],
+            '2.5.4.16': ['postalAddress', 'Endereço postal'],
+            '2.5.4.17': ['postalCode', 'CEP / Código postal'],
+            '2.5.4.18': ['postOfficeBox', 'Caixa postal'],
+            '2.5.4.20': ['telephoneNumber', 'Telefone'],
+            '2.5.4.43': ['initials', 'Iniciais'],
+            '2.5.4.42': ['GN', 'Nome'],
+            '2.5.4.46': ['dnQualifier', 'Qualificador de DN'],
+            '2.5.4.65': ['pseudonym', 'Pseudônimo'],
+            '2.5.4.97': ['organizationIdentifier', 'Identificador da organização'],
+            '1.2.840.113549.1.9.1': ['emailAddress', 'E-mail'],
+            '0.9.2342.19200300.100.1.1':  ['UID', 'Identificador de usuário'],
+            '0.9.2342.19200300.100.1.25': ['DC', 'Componente de domínio'],
+            '1.3.6.1.4.1.311.60.2.1.1': ['jurisdictionL', 'Jurisdição - Localidade'],
+            '1.3.6.1.4.1.311.60.2.1.2': ['jurisdictionST', 'Jurisdição - Estado'],
+            '1.3.6.1.4.1.311.60.2.1.3': ['jurisdictionC', 'Jurisdição - País']
+        };
+
+        // Algoritmos de assinatura: OID -> { nome, hash WebCrypto, família, fraco? }
+        var SIG_OIDS = {
+            '1.2.840.113549.1.1.2':  { label: 'MD2 com RSA',     hash: null,      family: 'RSA', weak: true },
+            '1.2.840.113549.1.1.4':  { label: 'MD5 com RSA',     hash: null,      family: 'RSA', weak: true },
+            '1.2.840.113549.1.1.5':  { label: 'SHA-1 com RSA',   hash: 'SHA-1',   family: 'RSA', weak: true },
+            '1.2.840.113549.1.1.11': { label: 'SHA-256 com RSA', hash: 'SHA-256', family: 'RSA', weak: false },
+            '1.2.840.113549.1.1.12': { label: 'SHA-384 com RSA', hash: 'SHA-384', family: 'RSA', weak: false },
+            '1.2.840.113549.1.1.13': { label: 'SHA-512 com RSA', hash: 'SHA-512', family: 'RSA', weak: false },
+            '1.2.840.113549.1.1.14': { label: 'SHA-224 com RSA', hash: null,      family: 'RSA', weak: false },
+            '1.2.840.113549.1.1.10': { label: 'RSASSA-PSS',      hash: null,      family: 'RSA-PSS', weak: false },
+            '1.2.840.10045.4.1':     { label: 'SHA-1 com ECDSA',   hash: 'SHA-1',   family: 'EC', weak: true },
+            '1.2.840.10045.4.3.1':   { label: 'SHA-224 com ECDSA', hash: null,      family: 'EC', weak: false },
+            '1.2.840.10045.4.3.2':   { label: 'SHA-256 com ECDSA', hash: 'SHA-256', family: 'EC', weak: false },
+            '1.2.840.10045.4.3.3':   { label: 'SHA-384 com ECDSA', hash: 'SHA-384', family: 'EC', weak: false },
+            '1.2.840.10045.4.3.4':   { label: 'SHA-512 com ECDSA', hash: 'SHA-512', family: 'EC', weak: false },
+            '1.3.101.112':           { label: 'Ed25519',           hash: null,      family: 'EdDSA', weak: false },
+            '1.3.101.113':           { label: 'Ed448',             hash: null,      family: 'EdDSA', weak: false }
+        };
+
+        // Algoritmos de chave pública
+        var PK_OIDS = {
+            '1.2.840.113549.1.1.1': 'RSA',
+            '1.2.840.113549.1.1.10': 'RSASSA-PSS',
+            '1.2.840.10045.2.1':    'EC (Curva Elíptica)',
+            '1.2.840.10040.4.1':    'DSA',
+            '1.3.101.112':          'Ed25519',
+            '1.3.101.113':          'Ed448',
+            '1.2.840.113549.1.3.1': 'Diffie-Hellman'
+        };
+
+        // Curvas elípticas: OID -> [nome, nome WebCrypto, bits]
+        var CURVE_OIDS = {
+            '1.2.840.10045.3.1.1': ['secp192r1 (P-192)', null, 192],
+            '1.2.840.10045.3.1.7': ['prime256v1 (P-256)', 'P-256', 256],
+            '1.3.132.0.34':        ['secp384r1 (P-384)', 'P-384', 384],
+            '1.3.132.0.35':        ['secp521r1 (P-521)', 'P-521', 521],
+            '1.3.132.0.10':        ['secp256k1', null, 256],
+            '1.3.132.0.33':        ['secp224r1 (P-224)', null, 224]
+        };
+
+        // Extensões X.509
+        var EXT_OIDS = {
+            '2.5.29.14': 'Identificador da chave do titular',
+            '2.5.29.15': 'Uso da chave',
+            '2.5.29.17': 'Nomes alternativos do titular',
+            '2.5.29.19': 'Restrições básicas',
+            '2.5.29.32': 'Políticas de certificado',
+            '2.5.29.37': 'Uso estendido da chave',
+            '1.3.6.1.4.1.11129.2.4.3': 'Certificate Transparency (poison)'
+        };
+
+        // Uso estendido da chave
+        var EKU_OIDS = {
+            '2.5.29.37.0':        'Qualquer finalidade',
+            '1.3.6.1.5.5.7.3.1':  'Autenticação de servidor TLS',
+            '1.3.6.1.5.5.7.3.2':  'Autenticação de cliente TLS',
+            '1.3.6.1.5.5.7.3.3':  'Assinatura de código',
+            '1.3.6.1.5.5.7.3.4':  'Proteção de e-mail (S/MIME)',
+            '1.3.6.1.5.5.7.3.5':  'IPsec - sistema final',
+            '1.3.6.1.5.5.7.3.6':  'IPsec - túnel',
+            '1.3.6.1.5.5.7.3.7':  'IPsec - usuário',
+            '1.3.6.1.5.5.7.3.8':  'Carimbo de tempo',
+            '1.3.6.1.5.5.7.3.9':  'Assinatura OCSP',
+            '1.3.6.1.4.1.311.20.2.2': 'Logon com cartão inteligente (Microsoft)'
+        };
+
+        // Bits de keyUsage, na ordem definida pela RFC 5280
+        var KEY_USAGE_BITS = [
+            'Assinatura digital (digitalSignature)',
+            'Não repúdio (nonRepudiation)',
+            'Cifragem de chave (keyEncipherment)',
+            'Cifragem de dados (dataEncipherment)',
+            'Acordo de chaves (keyAgreement)',
+            'Assinatura de certificado (keyCertSign)',
+            'Assinatura de LCR (cRLSign)',
+            'Somente cifragem (encipherOnly)',
+            'Somente decifragem (decipherOnly)'
+        ];
+
+        // Atributos do PKCS#9 que aparecem na CSR
+        var ATTR_OIDS = {
+            '1.2.840.113549.1.9.7':  'Senha de desafio (challengePassword)',
+            '1.2.840.113549.1.9.2':  'Nome não estruturado (unstructuredName)',
+            '1.2.840.113549.1.9.8':  'Endereço não estruturado (unstructuredAddress)',
+            '1.2.840.113549.1.9.14': 'Extensões solicitadas (extensionRequest)',
+            '1.3.6.1.4.1.311.13.2.3': 'Versão do SO (Microsoft)',
+            '1.3.6.1.4.1.311.13.2.2': 'Enrollment CSP (Microsoft)',
+            '1.3.6.1.4.1.311.21.20':  'Request Client Info (Microsoft)'
+        };
+
+        /* ==================================================================
+           Utilitários de bytes
+           ================================================================== */
+
+        function base64ToBytes(b64) {
+            var bin = atob(b64);
+            var out = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) {
+                out[i] = bin.charCodeAt(i);
+            }
+            return out;
+        }
+
+        function toHex(bytes, separator) {
+            var parts = [];
+            for (var i = 0; i < bytes.length; i++) {
+                parts.push((bytes[i] < 16 ? '0' : '') + bytes[i].toString(16));
+            }
+            return parts.join(separator || '');
+        }
+
+        // Converte o texto colado (PEM ou Base64 solto) em bytes DER.
+        function pemToDer(text) {
+            var trimmed = text.trim();
+            if (!trimmed) {
+                throw new Error('Cole o conteúdo da CSR no campo acima.');
+            }
+
+            var blocks = trimmed.match(/-----BEGIN ([A-Z0-9 ]*)-----([\s\S]*?)-----END \1-----/);
+            var body;
+
+            if (blocks) {
+                var tipo = blocks[1];
+                if (/PRIVATE KEY/.test(tipo)) {
+                    throw new Error('Isso é uma CHAVE PRIVADA, não uma CSR. Remova-a imediatamente deste campo e gere novamente a chave se ela foi exposta.');
+                }
+                if (/CERTIFICATE$/.test(tipo)) {
+                    throw new Error('Isso é um certificado emitido, não uma CSR. Esta página decodifica apenas requisições (CERTIFICATE REQUEST).');
+                }
+                if (!/CERTIFICATE REQUEST/.test(tipo)) {
+                    throw new Error('Bloco PEM não reconhecido: "' + tipo + '". Esperado "CERTIFICATE REQUEST".');
+                }
+                body = blocks[2];
+            } else if (/-----BEGIN/.test(trimmed)) {
+                throw new Error('O bloco PEM parece incompleto. Verifique se as linhas BEGIN e END foram coladas por inteiro.');
+            } else {
+                body = trimmed;
+            }
+
+            var b64 = body.replace(/[^A-Za-z0-9+/=]/g, '');
+            if (!b64) {
+                throw new Error('Nenhum conteúdo Base64 encontrado no texto informado.');
+            }
+
+            try {
+                return base64ToBytes(b64);
+            } catch (e) {
+                throw new Error('O conteúdo não é um Base64 válido. Verifique se a CSR foi copiada por inteiro, sem caracteres perdidos.');
+            }
+        }
+
+        /* ==================================================================
+           Parser ASN.1 / DER
+
+           Cada nó traz: tagClass, constructed, tagNumber, start (início da
+           tag), contentStart, contentEnd (= fim do TLV completo) e children.
+           ================================================================== */
+
+        function parseASN1(bytes, start, end, depth) {
+            if (depth > 30) {
+                throw new Error('Estrutura ASN.1 aninhada profundamente demais.');
+            }
+            if (start >= end) {
+                throw new Error('Fim inesperado dos dados ao ler uma tag ASN.1.');
+            }
+
+            var p = start;
+            var first = bytes[p++];
+            var tagClass = first >> 6;
+            var constructed = (first & 0x20) !== 0;
+            var tagNumber = first & 0x1f;
+
+            // Forma longa de tag (>= 31)
+            if (tagNumber === 0x1f) {
+                tagNumber = 0;
+                var tb;
+                do {
+                    if (p >= end) {
+                        throw new Error('Fim inesperado dos dados dentro de uma tag longa.');
+                    }
+                    tb = bytes[p++];
+                    tagNumber = (tagNumber * 128) + (tb & 0x7f);
+                } while (tb & 0x80);
+            }
+
+            if (p >= end) {
+                throw new Error('Fim inesperado dos dados ao ler o comprimento de um campo.');
+            }
+
+            var len = bytes[p++];
+            if (len === 0x80) {
+                throw new Error('Comprimento indefinido não é permitido em DER.');
+            }
+            if (len & 0x80) {
+                var nBytes = len & 0x7f;
+                if (nBytes > 4) {
+                    throw new Error('Campo com comprimento grande demais para ser válido.');
+                }
+                if (p + nBytes > end) {
+                    throw new Error('Fim inesperado dos dados ao ler o comprimento de um campo.');
+                }
+                len = 0;
+                for (var i = 0; i < nBytes; i++) {
+                    len = (len * 256) + bytes[p++];
+                }
+            }
+
+            var contentStart = p;
+            var contentEnd = contentStart + len;
+            if (contentEnd > end) {
+                throw new Error('Um campo declara mais bytes do que os dados possuem. A CSR parece truncada.');
+            }
+
+            var node = {
+                tagClass: tagClass,
+                constructed: constructed,
+                tagNumber: tagNumber,
+                start: start,
+                contentStart: contentStart,
+                contentEnd: contentEnd,
+                children: null
+            };
+
+            if (constructed) {
+                node.children = [];
+                var q = contentStart;
+                while (q < contentEnd) {
+                    var child = parseASN1(bytes, q, contentEnd, depth + 1);
+                    node.children.push(child);
+                    q = child.contentEnd;
+                }
+            }
+
+            return node;
+        }
+
+        function content(bytes, node) {
+            return bytes.subarray(node.contentStart, node.contentEnd);
+        }
+
+        function fullDer(bytes, node) {
+            return bytes.subarray(node.start, node.contentEnd);
+        }
+
+        function isUniversal(node, tagNumber) {
+            return node && node.tagClass === 0 && node.tagNumber === tagNumber;
+        }
+
+        function isContext(node, tagNumber) {
+            return node && node.tagClass === 2 && node.tagNumber === tagNumber;
+        }
+
+        /* ----- Decodificação de tipos primitivos ----- */
+
+        function decodeOid(data) {
+            if (!data.length) {
+                return '';
+            }
+            var parts = [];
+            var first = data[0];
+            if (first < 40) {
+                parts.push(0, first);
+            } else if (first < 80) {
+                parts.push(1, first - 40);
+            } else {
+                parts.push(2, first - 80);
+            }
+            var value = 0;
+            for (var i = 1; i < data.length; i++) {
+                value = (value * 128) + (data[i] & 0x7f);
+                if (!(data[i] & 0x80)) {
+                    parts.push(value);
+                    value = 0;
+                }
+            }
+            return parts.join('.');
+        }
+
+        function decodeLatin1(data) {
+            var s = '';
+            for (var i = 0; i < data.length; i++) {
+                s += String.fromCharCode(data[i]);
+            }
+            return s;
+        }
+
+        function decodeText(bytes, node) {
+            var data = content(bytes, node);
+            // BMPString: UTF-16 big-endian
+            if (node.tagNumber === 30) {
+                var s = '';
+                for (var i = 0; i + 1 < data.length; i += 2) {
+                    s += String.fromCharCode((data[i] << 8) | data[i + 1]);
+                }
+                return s;
+            }
+            // UniversalString: UTF-32 big-endian
+            if (node.tagNumber === 28) {
+                var u = '';
+                for (var j = 0; j + 3 < data.length; j += 4) {
+                    u += String.fromCodePoint(
+                        (data[j] * 16777216) + (data[j + 1] * 65536) + (data[j + 2] * 256) + data[j + 3]
+                    );
+                }
+                return u;
+            }
+            // T61String/TeletexString: tratada como Latin-1, que é o uso real na prática
+            if (node.tagNumber === 20) {
+                return decodeLatin1(data);
+            }
+            if (typeof TextDecoder !== 'undefined') {
+                try {
+                    return new TextDecoder('utf-8').decode(data);
+                } catch (e) {
+                    return decodeLatin1(data);
+                }
+            }
+            return decodeLatin1(data);
+        }
+
+        // Remove o byte de sinal 0x00 à esquerda de um INTEGER
+        function unsignedIntBytes(bytes, node) {
+            var data = content(bytes, node);
+            var i = 0;
+            while (i < data.length - 1 && data[i] === 0) {
+                i++;
+            }
+            return data.subarray(i);
+        }
+
+        function bitLengthOf(data) {
+            var i = 0;
+            while (i < data.length && data[i] === 0) {
+                i++;
+            }
+            if (i === data.length) {
+                return 0;
+            }
+            return ((data.length - i - 1) * 8) + (32 - Math.clz32(data[i]));
+        }
+
+        function toDecimalString(data) {
+            var hex = toHex(data);
+            if (!hex) {
+                return '0';
+            }
+            if (typeof BigInt === 'function') {
+                return BigInt('0x' + hex).toString(10);
+            }
+            return '0x' + hex;
+        }
+
+        // Conteúdo de um BIT STRING, já sem o byte de "bits não usados"
+        function bitStringBytes(bytes, node) {
+            var data = content(bytes, node);
+            if (!data.length) {
+                return { bytes: new Uint8Array(0), unused: 0 };
+            }
+            return { bytes: data.subarray(1), unused: data[0] };
+        }
+
+        /* ==================================================================
+           Interpretação das estruturas do PKCS#10
+           ================================================================== */
+
+        // Name ::= SEQUENCE OF RDN (SET OF AttributeTypeAndValue)
+        function parseName(bytes, nameNode) {
+            var entries = [];
+            var rdns = nameNode.children || [];
+
+            for (var i = 0; i < rdns.length; i++) {
+                var atvs = rdns[i].children || [];
+                for (var j = 0; j < atvs.length; j++) {
+                    var atv = atvs[j];
+                    var kids = atv.children || [];
+                    if (kids.length < 2) {
+                        continue;
+                    }
+                    var oid = decodeOid(content(bytes, kids[0]));
+                    var known = DN_OIDS[oid];
+                    entries.push({
+                        oid: oid,
+                        short: known ? known[0] : oid,
+                        name: known ? known[1] : 'OID ' + oid,
+                        known: !!known,
+                        value: decodeText(bytes, kids[1])
+                    });
+                }
+            }
+
+            return entries;
+        }
+
+        function nameToString(entries) {
+            var parts = [];
+            for (var i = 0; i < entries.length; i++) {
+                parts.push(entries[i].short + '=' + entries[i].value);
+            }
+            return parts.join(', ');
+        }
+
+        function findEntry(entries, shortName) {
+            for (var i = 0; i < entries.length; i++) {
+                if (entries[i].short === shortName) {
+                    return entries[i].value;
+                }
+            }
+            return null;
+        }
+
+        // SubjectPublicKeyInfo
+        function parsePublicKey(bytes, spkiNode) {
+            var kids = spkiNode.children || [];
+            if (kids.length < 2) {
+                throw new Error('Bloco de chave pública malformado.');
+            }
+
+            var algNode = kids[0];
+            var algKids = algNode.children || [];
+            if (!algKids.length) {
+                throw new Error('Algoritmo da chave pública ausente.');
+            }
+
+            var algOid = decodeOid(content(bytes, algKids[0]));
+            var bitStr = bitStringBytes(bytes, kids[1]);
+
+            var info = {
+                oid: algOid,
+                algorithm: PK_OIDS[algOid] || ('OID ' + algOid),
+                size: null,
+                details: [],
+                curve: null,
+                webcryptoCurve: null,
+                spki: fullDer(bytes, spkiNode)
+            };
+
+            if (algOid === '1.2.840.113549.1.1.1' || algOid === '1.2.840.113549.1.1.10') {
+                // RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }
+                try {
+                    var rsaRoot = parseASN1(bitStr.bytes, 0, bitStr.bytes.length, 0);
+                    var rsaKids = rsaRoot.children || [];
+                    if (rsaKids.length >= 2) {
+                        var modulus = unsignedIntBytes(bitStr.bytes, rsaKids[0]);
+                        var exponent = unsignedIntBytes(bitStr.bytes, rsaKids[1]);
+                        info.size = bitLengthOf(modulus);
+                        info.modulus = modulus;
+                        info.details.push(['Expoente público', toDecimalString(exponent) + ' (0x' + toHex(exponent) + ')']);
+                    }
+                } catch (e) {
+                    info.details.push(['Aviso', 'Não foi possível interpretar a estrutura interna da chave RSA.']);
+                }
+            } else if (algOid === '1.2.840.10045.2.1') {
+                // Parâmetro do algoritmo = OID da curva nomeada
+                if (algKids.length >= 2 && isUniversal(algKids[1], 6)) {
+                    var curveOid = decodeOid(content(bytes, algKids[1]));
+                    var curve = CURVE_OIDS[curveOid];
+                    info.curve = curve ? curve[0] : ('OID ' + curveOid);
+                    info.webcryptoCurve = curve ? curve[1] : null;
+                    info.size = curve ? curve[2] : null;
+                    info.details.push(['Curva', info.curve]);
+                }
+                if (bitStr.bytes.length) {
+                    info.details.push(['Ponto público', bitStr.bytes.length + ' bytes (formato ' +
+                        (bitStr.bytes[0] === 0x04 ? 'não comprimido' : 'comprimido') + ')']);
+                }
+            } else if (algOid === '1.3.101.112') {
+                info.size = 256;
+            } else if (algOid === '1.3.101.113') {
+                info.size = 456;
+            }
+
+            return info;
+        }
+
+        function ipFromBytes(data) {
+            var i;
+            if (data.length === 4) {
+                return data[0] + '.' + data[1] + '.' + data[2] + '.' + data[3];
+            }
+            if (data.length === 8) {
+                return data[0] + '.' + data[1] + '.' + data[2] + '.' + data[3] +
+                    ' máscara ' + data[4] + '.' + data[5] + '.' + data[6] + '.' + data[7];
+            }
+            if (data.length === 16 || data.length === 32) {
+                var groups = [];
+                for (i = 0; i < 16; i += 2) {
+                    groups.push(((data[i] << 8) | data[i + 1]).toString(16));
+                }
+                var addr = groups.join(':');
+                if (data.length === 32) {
+                    var maskGroups = [];
+                    for (i = 16; i < 32; i += 2) {
+                        maskGroups.push(((data[i] << 8) | data[i + 1]).toString(16));
+                    }
+                    return addr + ' máscara ' + maskGroups.join(':');
+                }
+                return addr;
+            }
+            return toHex(data, ':');
+        }
+
+        // GeneralNames ::= SEQUENCE OF GeneralName
+        function parseGeneralNames(bytes, seqNode) {
+            var out = [];
+            var items = seqNode.children || [];
+
+            for (var i = 0; i < items.length; i++) {
+                var gn = items[i];
+                var data = content(bytes, gn);
+
+                switch (gn.tagNumber) {
+                    case 0:
+                        out.push({ type: 'otherName', value: describeOtherName(bytes, gn) });
+                        break;
+                    case 1:
+                        out.push({ type: 'E-mail', value: decodeLatin1(data) });
+                        break;
+                    case 2:
+                        out.push({ type: 'DNS', value: decodeLatin1(data) });
+                        break;
+                    case 3:
+                        out.push({ type: 'x400Address', value: toHex(data, ':') });
+                        break;
+                    case 4:
+                        out.push({ type: 'Nome X.500', value: describeDirectoryName(bytes, gn) });
+                        break;
+                    case 5:
+                        out.push({ type: 'ediPartyName', value: toHex(data, ':') });
+                        break;
+                    case 6:
+                        out.push({ type: 'URI', value: decodeLatin1(data) });
+                        break;
+                    case 7:
+                        out.push({ type: 'IP', value: ipFromBytes(data) });
+                        break;
+                    case 8:
+                        out.push({ type: 'OID registrado', value: decodeOid(data) });
+                        break;
+                    default:
+                        out.push({ type: 'Tipo ' + gn.tagNumber, value: toHex(data, ':') });
+                }
+            }
+
+            return out;
+        }
+
+        function describeOtherName(bytes, gn) {
+            try {
+                var kids = gn.children || [];
+                if (kids.length && isUniversal(kids[0], 6)) {
+                    var oid = decodeOid(content(bytes, kids[0]));
+                    var text = '';
+                    if (kids.length > 1) {
+                        var inner = (kids[1].children || [])[0];
+                        if (inner) {
+                            text = decodeText(bytes, inner);
+                        }
+                    }
+                    // 1.3.6.1.4.1.311.20.2.3 = userPrincipalName (Microsoft)
+                    var rotulo = (oid === '1.3.6.1.4.1.311.20.2.3') ? 'UPN' : oid;
+                    return rotulo + (text ? ': ' + text : '');
+                }
+            } catch (e) {
+                // cai para o hex abaixo
+            }
+            return toHex(content(bytes, gn), ':');
+        }
+
+        function describeDirectoryName(bytes, gn) {
+            try {
+                var inner = (gn.children || [])[0];
+                if (inner) {
+                    return nameToString(parseName(bytes, inner));
+                }
+            } catch (e) {
+                // cai para o hex abaixo
+            }
+            return toHex(content(bytes, gn), ':');
+        }
+
+        // Extension ::= SEQUENCE { extnID, critical DEFAULT FALSE, extnValue OCTET STRING }
+        function parseExtension(bytes, extNode) {
+            var kids = extNode.children || [];
+            if (kids.length < 2) {
+                return null;
+            }
+
+            var oid = decodeOid(content(bytes, kids[0]));
+            var critical = false;
+            var valueNode = kids[1];
+
+            if (isUniversal(kids[1], 1)) {
+                critical = content(bytes, kids[1])[0] !== 0;
+                valueNode = kids[2];
+            }
+            if (!valueNode) {
+                return null;
+            }
+
+            var raw = content(bytes, valueNode);
+            var ext = {
+                oid: oid,
+                name: EXT_OIDS[oid] || ('OID ' + oid),
+                known: !!EXT_OIDS[oid],
+                critical: critical,
+                raw: raw,
+                sans: null,
+                keyUsage: null,
+                eku: null,
+                basicConstraints: null,
+                text: null
+            };
+
+            try {
+                var inner = parseASN1(raw, 0, raw.length, 0);
+
+                if (oid === '2.5.29.17') {
+                    ext.sans = parseGeneralNames(raw, inner);
+                } else if (oid === '2.5.29.15') {
+                    var bs = bitStringBytes(raw, inner);
+                    var usos = [];
+                    var totalBits = (bs.bytes.length * 8) - bs.unused;
+                    for (var b = 0; b < totalBits && b < KEY_USAGE_BITS.length; b++) {
+                        var byteIndex = Math.floor(b / 8);
+                        var mask = 0x80 >> (b % 8);
+                        if (bs.bytes[byteIndex] & mask) {
+                            usos.push(KEY_USAGE_BITS[b]);
+                        }
+                    }
+                    ext.keyUsage = usos;
+                } else if (oid === '2.5.29.37') {
+                    var ekus = [];
+                    var oidNodes = inner.children || [];
+                    for (var e = 0; e < oidNodes.length; e++) {
+                        var ekuOid = decodeOid(content(raw, oidNodes[e]));
+                        ekus.push(EKU_OIDS[ekuOid] || ('OID ' + ekuOid));
+                    }
+                    ext.eku = ekus;
+                } else if (oid === '2.5.29.19') {
+                    var bcKids = inner.children || [];
+                    var isCa = false;
+                    var pathLen = null;
+                    for (var k = 0; k < bcKids.length; k++) {
+                        if (isUniversal(bcKids[k], 1)) {
+                            isCa = content(raw, bcKids[k])[0] !== 0;
+                        } else if (isUniversal(bcKids[k], 2)) {
+                            pathLen = toDecimalString(unsignedIntBytes(raw, bcKids[k]));
+                        }
+                    }
+                    ext.basicConstraints = 'CA: ' + (isCa ? 'sim' : 'não') +
+                        (pathLen !== null ? ', comprimento máximo do caminho: ' + pathLen : '');
+                } else if (oid === '2.5.29.14') {
+                    ext.text = toHex(content(raw, inner), ':').toUpperCase();
+                }
+            } catch (e) {
+                ext.text = toHex(raw, ':').toUpperCase();
+            }
+
+            return ext;
+        }
+
+        // attributes [0] IMPLICIT SET OF Attribute
+        function parseAttributes(bytes, attrsNode) {
+            var result = { extensions: [], others: [] };
+            var attrs = attrsNode.children || [];
+
+            for (var i = 0; i < attrs.length; i++) {
+                var kids = attrs[i].children || [];
+                if (kids.length < 2) {
+                    continue;
+                }
+
+                var oid = decodeOid(content(bytes, kids[0]));
+                var valueSet = kids[1];
+
+                if (oid === '1.2.840.113549.1.9.14') {
+                    // SET { SEQUENCE OF Extension }
+                    var seqs = valueSet.children || [];
+                    for (var s = 0; s < seqs.length; s++) {
+                        var exts = seqs[s].children || [];
+                        for (var x = 0; x < exts.length; x++) {
+                            var parsed = parseExtension(bytes, exts[x]);
+                            if (parsed) {
+                                result.extensions.push(parsed);
+                            }
+                        }
+                    }
+                } else {
+                    var valores = [];
+                    var vals = valueSet.children || [];
+                    for (var v = 0; v < vals.length; v++) {
+                        var node = vals[v];
+                        if (isUniversal(node, 6)) {
+                            valores.push(decodeOid(content(bytes, node)));
+                        } else if (node.constructed) {
+                            valores.push(toHex(content(bytes, node), ':'));
+                        } else {
+                            valores.push(decodeText(bytes, node));
+                        }
+                    }
+                    result.others.push({
+                        oid: oid,
+                        name: ATTR_OIDS[oid] || ('OID ' + oid),
+                        value: valores.join(', ')
+                    });
+                }
+            }
+
+            return result;
+        }
+
+        /* ==================================================================
+           Decodificação da CSR inteira
+           ================================================================== */
+
+        function decodeCsr(der) {
+            // Toda CSR em DER começa por 0x30 (SEQUENCE). Verificar isso antes de
+            // parsear rende uma mensagem muito mais clara para texto aleatório.
+            if (!der.length) {
+                throw new Error('Nenhum byte foi obtido do conteúdo informado.');
+            }
+            if (der[0] !== 0x30) {
+                throw new Error('o conteúdo não parece ser uma CSR. Toda requisição em DER/PEM começa por uma SEQUENCE ASN.1 (byte 0x30), mas este conteúdo começa por 0x' + toHex([der[0]]).toUpperCase() + '.');
+            }
+
+            var root = parseASN1(der, 0, der.length, 0);
+
+            if (!isUniversal(root, 16)) {
+                throw new Error('O conteúdo não começa com uma SEQUENCE ASN.1. Isso não é uma CSR em DER/PEM.');
+            }
+            if (root.contentEnd < der.length) {
+                // Bytes sobrando depois da estrutura: tolerado, mas vale avisar
+                root.extraBytes = der.length - root.contentEnd;
+            }
+
+            var top = root.children || [];
+            if (top.length < 3) {
+                throw new Error('Estrutura incompleta: uma CSR precisa de requestInfo, algoritmo de assinatura e assinatura.');
+            }
+
+            var infoNode = top[0];
+            var sigAlgNode = top[1];
+            var sigNode = top[2];
+
+            if (!isUniversal(infoNode, 16)) {
+                throw new Error('Bloco certificationRequestInfo malformado.');
+            }
+
+            var infoKids = infoNode.children || [];
+            if (infoKids.length < 3) {
+                throw new Error('Bloco certificationRequestInfo incompleto.');
+            }
+
+            var versionNode = infoKids[0];
+            var subjectNode = infoKids[1];
+            var spkiNode = infoKids[2];
+
+            if (!isUniversal(versionNode, 2)) {
+                throw new Error('Versão da CSR ausente ou malformada.');
+            }
+            if (!isUniversal(subjectNode, 16)) {
+                throw new Error('Subject da CSR malformado.');
+            }
+            if (!isUniversal(spkiNode, 16)) {
+                throw new Error('Bloco de chave pública malformado.');
+            }
+
+            var versionBytes = unsignedIntBytes(der, versionNode);
+            var version = versionBytes.length === 1 ? versionBytes[0] : null;
+
+            var sigAlgKids = sigAlgNode.children || [];
+            if (!sigAlgKids.length) {
+                throw new Error('Algoritmo de assinatura ausente.');
+            }
+            var sigOid = decodeOid(content(der, sigAlgKids[0]));
+            var sigInfo = SIG_OIDS[sigOid] || { label: 'OID ' + sigOid, hash: null, family: null, weak: false };
+
+            var attributes = { extensions: [], others: [] };
+            for (var i = 3; i < infoKids.length; i++) {
+                if (isContext(infoKids[i], 0)) {
+                    attributes = parseAttributes(der, infoKids[i]);
+                }
+            }
+
+            var sig = bitStringBytes(der, sigNode);
+
+            return {
+                version: version,
+                versionLabel: version === 0 ? '1 (0x00)' : (version === null ? 'desconhecida' : String(version)),
+                subject: parseName(der, subjectNode),
+                publicKey: parsePublicKey(der, spkiNode),
+                signatureOid: sigOid,
+                signature: sigInfo,
+                signatureBytes: sig.bytes,
+                extensions: attributes.extensions,
+                attributes: attributes.others,
+                tbs: fullDer(der, infoNode),
+                totalBytes: der.length,
+                extraBytes: root.extraBytes || 0
+            };
+        }
+
+        /* ==================================================================
+           Verificação da auto-assinatura (WebCrypto)
+
+           A CSR é assinada pela própria chave privada do par. Conferir essa
+           assinatura prova que a CSR não foi corrompida no caminho e que
+           quem a gerou possuía a chave privada correspondente.
+           ================================================================== */
+
+        function subtleCrypto() {
+            return (typeof window !== 'undefined' && window.crypto && window.crypto.subtle) ? window.crypto.subtle : null;
+        }
+
+        // ECDSA no DER vem como SEQUENCE { r INTEGER, s INTEGER };
+        // a WebCrypto espera r||s com tamanho fixo.
+        function ecdsaDerToRaw(sig, curveBits) {
+            var size = Math.ceil(curveBits / 8);
+            var seq = parseASN1(sig, 0, sig.length, 0);
+            var kids = seq.children || [];
+            if (kids.length < 2) {
+                throw new Error('Assinatura ECDSA malformada.');
+            }
+
+            var r = unsignedIntBytes(sig, kids[0]);
+            var s = unsignedIntBytes(sig, kids[1]);
+            if (r.length > size || s.length > size) {
+                throw new Error('Assinatura ECDSA maior que a curva comporta.');
+            }
+
+            var raw = new Uint8Array(size * 2);
+            raw.set(r, size - r.length);
+            raw.set(s, (size * 2) - s.length);
+            return raw;
+        }
+
+        function copyBytes(view) {
+            return view.slice().buffer;
+        }
+
+        function verifySignature(csr) {
+            var subtle = subtleCrypto();
+            if (!subtle) {
+                return Promise.resolve({
+                    status: 'indisponivel',
+                    message: 'A API de criptografia do navegador não está disponível neste contexto (exige HTTPS ou localhost).'
+                });
+            }
+
+            var sig = csr.signature;
+            var key = csr.publicKey;
+
+            if (!sig.hash) {
+                return Promise.resolve({
+                    status: 'nao_suportado',
+                    message: 'Verificação não suportada para ' + sig.label + ' neste navegador.'
+                });
+            }
+
+            var spki = copyBytes(key.spki);
+            var tbs = copyBytes(csr.tbs);
+            var importParams;
+            var verifyParams;
+            var signature;
+
+            try {
+                if (sig.family === 'RSA') {
+                    importParams = { name: 'RSASSA-PKCS1-v1_5', hash: { name: sig.hash } };
+                    verifyParams = { name: 'RSASSA-PKCS1-v1_5' };
+                    signature = copyBytes(csr.signatureBytes);
+                } else if (sig.family === 'EC') {
+                    if (!key.webcryptoCurve) {
+                        return Promise.resolve({
+                            status: 'nao_suportado',
+                            message: 'Curva ' + (key.curve || 'desconhecida') + ' não é suportada pela WebCrypto.'
+                        });
+                    }
+                    importParams = { name: 'ECDSA', namedCurve: key.webcryptoCurve };
+                    verifyParams = { name: 'ECDSA', hash: { name: sig.hash } };
+                    signature = copyBytes(ecdsaDerToRaw(csr.signatureBytes, key.size || 256));
+                } else {
+                    return Promise.resolve({
+                        status: 'nao_suportado',
+                        message: 'Verificação não suportada para ' + sig.label + '.'
+                    });
+                }
+            } catch (e) {
+                return Promise.resolve({ status: 'erro', message: e.message });
+            }
+
+            return subtle.importKey('spki', spki, importParams, false, ['verify'])
+                .then(function (publicKey) {
+                    return subtle.verify(verifyParams, publicKey, signature, tbs);
+                })
+                .then(function (ok) {
+                    return ok
+                        ? { status: 'valida', message: 'Assinatura válida — a CSR não foi alterada depois de gerada, e quem a gerou possuía a chave privada correspondente à chave pública contida nela.' }
+                        : { status: 'invalida', message: 'Assinatura INVÁLIDA — a CSR foi alterada depois de assinada ou está corrompida. Gere a requisição novamente.' };
+                })
+                .catch(function (e) {
+                    return {
+                        status: 'erro',
+                        message: 'Não foi possível verificar: ' + (e && e.message ? e.message : 'erro desconhecido') + '.'
+                    };
+                });
+        }
+
+        /* ==================================================================
+           Alertas sobre o conteúdo da CSR
+           ================================================================== */
+
+        function buildAlerts(csr) {
+            var alerts = [];
+            var key = csr.publicKey;
+            var cn = findEntry(csr.subject, 'CN');
+
+            // Tamanho de chave
+            if (key.oid === '1.2.840.113549.1.1.1' || key.oid === '1.2.840.113549.1.1.10') {
+                if (key.size && key.size < 2048) {
+                    alerts.push({ level: 'danger', text: 'Chave RSA de ' + key.size + ' bits. Autoridades certificadoras públicas exigem no mínimo 2048 bits.' });
+                } else if (key.size === 2048) {
+                    alerts.push({ level: 'ok', text: 'Chave RSA de 2048 bits, dentro do mínimo aceito pelas ACs públicas.' });
+                } else if (key.size && key.size > 2048) {
+                    alerts.push({ level: 'ok', text: 'Chave RSA de ' + key.size + ' bits.' });
+                }
+            } else if (key.oid === '1.2.840.10045.2.1' && key.size && key.size < 256) {
+                alerts.push({ level: 'danger', text: 'Curva de ' + key.size + ' bits abaixo do mínimo recomendado (256 bits).' });
+            }
+
+            // Algoritmo de assinatura
+            if (csr.signature.weak) {
+                alerts.push({ level: 'danger', text: 'Assinada com ' + csr.signature.label + '. Esse algoritmo é considerado inseguro e será recusado pelas ACs públicas.' });
+            }
+
+            // Common Name
+            if (!cn) {
+                alerts.push({ level: 'warn', text: 'A CSR não traz Common Name (CN) no subject.' });
+            }
+
+            // SANs
+            var sans = [];
+            for (var i = 0; i < csr.extensions.length; i++) {
+                if (csr.extensions[i].sans) {
+                    sans = sans.concat(csr.extensions[i].sans);
+                }
+            }
+
+            if (!sans.length) {
+                alerts.push({ level: 'warn', text: 'Nenhum Subject Alternative Name (SAN) solicitado. Navegadores ignoram o CN desde 2017; certificados TLS precisam de pelo menos um SAN.' });
+            } else if (cn) {
+                var cnNoSan = true;
+                for (var j = 0; j < sans.length; j++) {
+                    if (sans[j].type === 'DNS' && sans[j].value.toLowerCase() === cn.toLowerCase()) {
+                        cnNoSan = false;
+                        break;
+                    }
+                    if (sans[j].type === 'IP' && sans[j].value === cn) {
+                        cnNoSan = false;
+                        break;
+                    }
+                }
+                if (cnNoSan) {
+                    alerts.push({ level: 'warn', text: 'O CN "' + cn + '" não aparece entre os SANs. Inclua-o como SAN para que o certificado seja aceito pelos navegadores.' });
+                }
+            }
+
+            // Versão
+            if (csr.version !== 0) {
+                alerts.push({ level: 'warn', text: 'Versão da CSR diferente de 1, o que é incomum e pode indicar um arquivo malformado.' });
+            }
+
+            // Bytes extras após a estrutura
+            if (csr.extraBytes) {
+                alerts.push({ level: 'warn', text: csr.extraBytes + ' byte(s) sobrando após o fim da estrutura DER.' });
+            }
+
+            return alerts;
+        }
+
+        /* ==================================================================
+           Renderização
+           ================================================================== */
+
+        var saida = document.getElementById('saida');
+        var resultado = document.getElementById('resultado');
+        var erroDiv = document.getElementById('csrError');
+
+        function el(tag, className, text) {
+            var node = document.createElement(tag);
+            if (className) {
+                node.className = className;
+            }
+            if (text !== undefined && text !== null) {
+                node.textContent = text;
+            }
+            return node;
+        }
+
+        function addSection(title) {
+            saida.appendChild(el('h3', null, title));
+        }
+
+        // Todo valor vindo da CSR entra por textContent, nunca por innerHTML.
+        function addRow(label, value, badgeClass) {
+            var row = el('div', 'result-item');
+            row.appendChild(el('span', null, label));
+
+            if (value === null || value === undefined || value === '') {
+                row.appendChild(el('span', 'empty-value', '(vazio)'));
+            } else if (badgeClass) {
+                row.appendChild(el('span', 'badge ' + badgeClass, value));
+            } else {
+                row.appendChild(el('span', null, value));
+            }
+
+            saida.appendChild(row);
+            return row;
+        }
+
+        function addMonoBlock(value) {
+            saida.appendChild(el('div', 'mono-block', value));
+        }
+
+        function render(csr, alerts) {
+            saida.textContent = '';
+
+            var cn = findEntry(csr.subject, 'CN');
+            var key = csr.publicKey;
+
+            /* ----- Resumo ----- */
+            addSection('Resumo');
+            addRow('Common Name (CN)', cn);
+            addRow('Algoritmo da chave', key.algorithm);
+            addRow('Tamanho da chave', key.size ? key.size + ' bits' : null);
+            if (key.curve) {
+                addRow('Curva', key.curve);
+            }
+            addRow('Algoritmo de assinatura', csr.signature.label, csr.signature.weak ? 'badge-danger' : null);
+            addRow('Versão', csr.versionLabel);
+            addRow('Tamanho da CSR', csr.totalBytes + ' bytes');
+            var linhaAssinatura = addRow('Verificação da assinatura', 'verificando...');
+
+            /* ----- Subject ----- */
+            addSection('Subject (titular)');
+            if (csr.subject.length) {
+                for (var i = 0; i < csr.subject.length; i++) {
+                    var entry = csr.subject[i];
+                    addRow(entry.name + ' (' + entry.short + ')', entry.value);
+                }
+                addRow('DN completo', nameToString(csr.subject));
+            } else {
+                addRow('Subject', null);
+            }
+
+            /* ----- SANs ----- */
+            var sans = [];
+            var outrasExtensoes = [];
+            for (var e = 0; e < csr.extensions.length; e++) {
+                if (csr.extensions[e].sans) {
+                    sans = sans.concat(csr.extensions[e].sans);
+                } else {
+                    outrasExtensoes.push(csr.extensions[e]);
+                }
+            }
+
+            addSection('Nomes alternativos (SAN)');
+            if (sans.length) {
+                for (var s = 0; s < sans.length; s++) {
+                    addRow(sans[s].type, sans[s].value);
+                }
+                addRow('Total', sans.length + (sans.length === 1 ? ' nome' : ' nomes'));
+            } else {
+                addRow('Nenhum SAN solicitado', '—');
+            }
+
+            /* ----- Chave pública ----- */
+            addSection('Chave pública');
+            addRow('Algoritmo', key.algorithm + ' (' + key.oid + ')');
+            for (var d = 0; d < key.details.length; d++) {
+                addRow(key.details[d][0], key.details[d][1]);
+            }
+            if (key.modulus) {
+                var linhaModulo = el('div', 'result-item');
+                linhaModulo.appendChild(el('span', null, 'Módulo (' + key.size + ' bits)'));
+                saida.appendChild(linhaModulo);
+                addMonoBlock(toHex(key.modulus, ':').toUpperCase());
+            }
+            var linhaFp256 = addRow('Impressão digital SHA-256', 'calculando...');
+            var linhaFp1 = addRow('Impressão digital SHA-1', 'calculando...');
+
+            /* ----- Extensões solicitadas ----- */
+            if (outrasExtensoes.length) {
+                addSection('Extensões solicitadas');
+                for (var x = 0; x < outrasExtensoes.length; x++) {
+                    var ext = outrasExtensoes[x];
+                    var rotulo = ext.name + (ext.critical ? ' [crítica]' : '');
+
+                    if (ext.keyUsage) {
+                        addRow(rotulo, ext.keyUsage.length ? ext.keyUsage.join(', ') : '(nenhum bit marcado)');
+                    } else if (ext.eku) {
+                        addRow(rotulo, ext.eku.length ? ext.eku.join(', ') : '(nenhuma finalidade)');
+                    } else if (ext.basicConstraints) {
+                        addRow(rotulo, ext.basicConstraints);
+                    } else if (ext.text) {
+                        addRow(rotulo, ext.text);
+                    } else {
+                        addRow(rotulo, toHex(ext.raw, ':').toUpperCase());
+                    }
+                }
+            }
+
+            /* ----- Outros atributos ----- */
+            if (csr.attributes.length) {
+                addSection('Outros atributos');
+                for (var a = 0; a < csr.attributes.length; a++) {
+                    addRow(csr.attributes[a].name, csr.attributes[a].value);
+                }
+            }
+
+            /* ----- Alertas ----- */
+            if (alerts.length) {
+                addSection('Observações');
+                var lista = el('ul', 'alert-list');
+                for (var k = 0; k < alerts.length; k++) {
+                    lista.appendChild(el('li', alerts[k].level, alerts[k].text));
+                }
+                saida.appendChild(lista);
+            }
+
+            resultado.style.display = 'block';
+
+            return { assinatura: linhaAssinatura, fp256: linhaFp256, fp1: linhaFp1 };
+        }
+
+        function setRowValue(row, value, badgeClass) {
+            if (!row) {
+                return;
+            }
+            var spans = row.getElementsByTagName('span');
+            if (spans.length < 2) {
+                return;
+            }
+            spans[1].className = badgeClass ? 'badge ' + badgeClass : '';
+            spans[1].textContent = value;
+        }
+
+        function fingerprint(algorithm, bytes) {
+            var subtle = subtleCrypto();
+            if (!subtle) {
+                return Promise.resolve(null);
+            }
+            return subtle.digest(algorithm, copyBytes(bytes)).then(function (buffer) {
+                return toHex(new Uint8Array(buffer), ':').toUpperCase();
+            }).catch(function () {
+                return null;
+            });
+        }
+
+        /* ==================================================================
+           Eventos
+           ================================================================== */
+
+        function limparErro() {
+            erroDiv.textContent = '';
+        }
+
+        function mostrarErro(mensagem) {
+            erroDiv.textContent = mensagem;
+            resultado.style.display = 'none';
+            saida.textContent = '';
+        }
+
+        function decodificar() {
+            limparErro();
+
+            var texto = document.getElementById('csrInput').value;
+            var der;
+            var csr;
+
+            try {
+                der = pemToDer(texto);
+            } catch (e) {
+                mostrarErro(e.message);
+                return;
+            }
+
+            try {
+                csr = decodeCsr(der);
+            } catch (e) {
+                mostrarErro('Não foi possível decodificar: ' + e.message);
+                return;
+            }
+
+            var linhas = render(csr, buildAlerts(csr));
+
+            verifySignature(csr).then(function (resultadoVerificacao) {
+                var classes = {
+                    valida: 'badge-ok',
+                    invalida: 'badge-danger',
+                    nao_suportado: 'badge-warn',
+                    indisponivel: 'badge-warn',
+                    erro: 'badge-warn'
+                };
+                var rotulos = {
+                    valida: 'Válida',
+                    invalida: 'INVÁLIDA',
+                    nao_suportado: 'Não verificada',
+                    indisponivel: 'Não verificada',
+                    erro: 'Não verificada'
+                };
+                setRowValue(linhas.assinatura, rotulos[resultadoVerificacao.status], classes[resultadoVerificacao.status]);
+
+                var detalhe = el('div', 'result-item');
+                detalhe.appendChild(el('span', null, 'Detalhe'));
+                detalhe.appendChild(el('span', null, resultadoVerificacao.message));
+                if (linhas.assinatura.parentNode) {
+                    linhas.assinatura.parentNode.insertBefore(detalhe, linhas.assinatura.nextSibling);
+                }
+            });
+
+            fingerprint('SHA-256', csr.publicKey.spki).then(function (valor) {
+                setRowValue(linhas.fp256, valor || 'indisponível neste navegador');
+            });
+
+            fingerprint('SHA-1', csr.publicKey.spki).then(function (valor) {
+                setRowValue(linhas.fp1, valor || 'indisponível neste navegador');
+            });
+        }
+
+        document.getElementById('decodeBtn').addEventListener('click', decodificar);
+
+        document.getElementById('clearBtn').addEventListener('click', function () {
+            document.getElementById('csrInput').value = '';
+            document.getElementById('csrFile').value = '';
+            limparErro();
+            resultado.style.display = 'none';
+            saida.textContent = '';
+            document.getElementById('csrInput').focus();
+        });
+
+        document.getElementById('csrFile').addEventListener('change', function (event) {
+            var file = event.target.files && event.target.files[0];
+            if (!file) {
+                return;
+            }
+            if (file.size > 1024 * 256) {
+                mostrarErro('Arquivo grande demais para ser uma CSR (máximo 256 KB).');
+                return;
+            }
+
+            var reader = new FileReader();
+
+            reader.onload = function () {
+                var bytes = new Uint8Array(reader.result);
+                var campo = document.getElementById('csrInput');
+
+                // DER binário começa com 0x30 (SEQUENCE); nesse caso convertemos para PEM.
+                if (bytes.length && bytes[0] === 0x30) {
+                    var binario = '';
+                    for (var i = 0; i < bytes.length; i++) {
+                        binario += String.fromCharCode(bytes[i]);
+                    }
+                    var b64 = btoa(binario).replace(/(.{64})/g, '$1\n');
+                    campo.value = '-----BEGIN CERTIFICATE REQUEST-----\n' + b64 + '\n-----END CERTIFICATE REQUEST-----';
+                } else {
+                    campo.value = decodeLatin1(bytes);
+                }
+
+                decodificar();
+            };
+
+            reader.onerror = function () {
+                mostrarErro('Não foi possível ler o arquivo selecionado.');
+            };
+
+            reader.readAsArrayBuffer(file);
+        });
+    })();
+    </script>
+</body>
+</html>
