@@ -258,6 +258,12 @@ button:hover {
     border-bottom: none;
 }
 
+/* Permite que os itens encolham abaixo do tamanho do conteúdo: sem isso, um
+   valor longo sem espaços (hash, módulo) empurra a linha para fora da página. */
+.result-item span {
+    min-width: 0;
+}
+
 .result-item span:first-child {
     font-weight: 700;
     color: var(--text-white);
@@ -499,6 +505,7 @@ input[type="file"]::file-selector-button:hover {
     max-height: 180px;
     overflow: auto;
     overflow-wrap: anywhere;
+    word-break: break-all;
 }
 
 .notice {
